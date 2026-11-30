@@ -13,6 +13,8 @@
 #include "includes/sendInfo.h"
 #include "includes/channels.h"
 #include "includes/protocol.h"
+#include "includes/socket.h"
+#include "includes/connection.h"
 
 module Node{
    uses interface Boot;
@@ -104,11 +106,8 @@ implementation{
 
 
    event void CommandHandler.ping(uint16_t destination, uint8_t *payload){
-      pack sendPackage;
-      dbg(ROUTING_CHANNEL, "Sending IP packet\n");
-      
-      makePack(&sendPackage, TOS_NODE_ID, TOS_NODE_ID, destination, MAX_TTL, PROTOCOL_IP, 0, payload, PACKET_MAX_PAYLOAD_SIZE);
-      call Tinynet.send(&sendPackage, destination);
+      dbg(TRANSPORT_CHANNEL, "Sending TCP packet\n");
+      call TCP.sendSetup(payload, destination, 2, DEFAULT_LISTEN_PORT);
    }
 
    event void CommandHandler.printNeighbors(){
@@ -146,7 +145,10 @@ implementation{
    }
 
    event void Tinynet.receiveTCP(pack* msg) {
+   }
     
+   event void Tinynet.transportPacketRecieve(pack* myMsg, uint16_t src){
+
    }
 
    void makePack(pack *Package, uint16_t origin, uint16_t src, uint16_t dest, uint16_t TTL, uint16_t protocol, uint16_t seq, uint8_t* payload, uint8_t length){

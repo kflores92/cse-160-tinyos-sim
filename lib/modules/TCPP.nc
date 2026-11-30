@@ -7,13 +7,60 @@
 module TCPP {
     provides interface TCP;
     uses interface Tinynet;
-    uses interface Timer<TMilli> as resend;
+    
+
+    uses interface Hashmap<conn_store> as Ports;
+    uses interface Timer<TMilli> as Timeout;
 }
 
 implementation {
 
-    conn_store connections[MAX_CONNECTIONS];
+    conn_store1 connections[MAX_CONNECTIONS];
     uint16_t TinynetPacketSeq = 0;
+    void makePack(pack *Package, uint16_t src, uint16_t dest, uint16_t TTL, uint16_t origin, uint16_t protocol, uint16_t seq, uint8_t* payload, uint8_t length);
+    void makeSegment(transport* Segment, uint8_t src_port, uint8_t dest_port, uint8_t seq, uint8_t ack, uint8_t flag, uint8_t* payload, uint8_t length);
+    uint8_t mySeq = 0;
+
+
+   
+
+
+    bool activePort(uint8_t port){
+        return FALSE;
+    }
+
+    event void Tinynet.transportPacketRecieve(pack* myMsg, uint16_t src){
+        transport* mySeg = (transport*) myMsg->payload;
+
+        dbg(TRANSPORT_CHANNEL, "TCP Packet Arrived\n");
+        dbg(TRANSPORT_CHANNEL, "Flag: %d\n", mySeg->flag);
+    }
+
+    command error_t TCP.stateChange(uint8_t flag, uint8_t port){
+        return FAIL;
+    }
+
+    command error_t TCP.sendSetup(uint8_t* payload, uint8_t dest, uint8_t src_port, uint8_t dest_port){
+        pack sendPack;
+        transport sendSegment;
+        uint8_t* ptr_payload;
+        
+        makeSegment(&sendSegment, src_port, dest_port, mySeq, 0, SYN, payload, SEGMENT_MAX_PAYLOAD_SIZE);
+        ptr_payload = (uint8_t*) &sendSegment;
+
+        makePack(&sendPack, TOS_NODE_ID, dest, MAX_TTL, PROTOCOL_TCP, PROTOCOL_IP, 0, ptr_payload, PACKET_MAX_PAYLOAD_SIZE);
+        return call Tinynet.send(&sendPack, dest);
+    }
+
+    command error_t TCP.sendData(uint8_t* payload, uint8_t len, uint8_t dest, uint8_t port){
+        return FAIL;
+    }
+
+    command error_t TCP.processData(uint8_t* payload, uint8_t port){
+        return FAIL;
+    }
+
+    
 
     //BUFFER HELPERS
     void copyFromBuffer(uint8_t* buff, uint8_t startIndx, uint8_t* out, uint8_t length) {
@@ -36,7 +83,7 @@ implementation {
     }
 
     //CONNECTION TABLE HELPERS
-    conn_store* findConnection(uint8_t localPort, uint16_t remoteAddr, uint8_t remotePort) {
+    conn_store1* findConnection(uint8_t localPort, uint16_t remoteAddr, uint8_t remotePort) {
         uint8_t i;
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             if (connections[i].isActive &&
@@ -50,7 +97,7 @@ implementation {
         return NULL;
     }
 
-    conn_store* findListener(uint8_t localPort) {
+    conn_store1* findListener(uint8_t localPort) {
         uint8_t i;
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             if (connections[i].isActive &&
@@ -62,7 +109,7 @@ implementation {
         return NULL;
     }
 
-    conn_store* allocateConnection() {
+    conn_store1* allocateConnection() {
         uint8_t i;
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             if (!connections[i].isActive) {
@@ -77,7 +124,7 @@ implementation {
     }
 
     //WRAP TCP HEADER AND PAYLOAD IN TINYNET PACK
-    error_t sendTransportPacket(conn_store* connection, uint8_t flags, uint16_t seq,
+    error_t sendTransportPacket(conn_store1* connection, uint8_t flags, uint16_t seq,
                                 uint16_t ack, uint8_t window, uint8_t* data, uint8_t dataLength) {
         pack ipPkt;
         uint8_t rawBuf[PACKET_MAX_PAYLOAD_SIZE];
@@ -106,7 +153,7 @@ implementation {
     }
 
     //SLIDING WINDOW SENDER
-    void testSendData(conn_store* connection) {
+    void testSendData(conn_store1* connection) {
         uint16_t inFlightBytes;
         uint16_t effectiveWindow;
         uint16_t usableWindow;
@@ -144,7 +191,7 @@ implementation {
         if (sendTransportPacket(connection, DATA_FLAG, connection->nxtUnSentByte,
                                 connection->nxtExpectedByte, currentWindow, payload, sendLength) == SUCCESS) {
             if (inFlightBytes == 0) {
-                connection->lastConnectionTime = call resend.getNow();
+                connection->lastConnectionTime = call Timeout.getNow();
             }
             connection->nxtUnSentByte += sendLength;
             connection->retUnAckedBytes += sendLength;
@@ -161,7 +208,7 @@ implementation {
     }
 
     //ACK AND DATA HANDLERS
-    void handleAckSegment(tcp_hdr* seg, conn_store* connection, uint8_t peerAdvertisedWindow) {
+    void handleAckSegment(tcp_hdr* seg, conn_store1* connection, uint8_t peerAdvertisedWindow) {
         uint16_t newlyAcked;
 
         connection->advWindowLim = peerAdvertisedWindow;
@@ -176,13 +223,13 @@ implementation {
             connection->retransmitCount = 0;
 
             if (connection->oldestUnAckedByte < connection->nxtUnSentByte) {
-                connection->lastConnectionTime = call resend.getNow();
+                connection->lastConnectionTime = call Timeout.getNow();
             }
         }
         post serviceConnectionsTask();
     }
 
-    void handleData(conn_store* connection, uint16_t seqNum, uint8_t* data, uint8_t length) {
+    void handleData(conn_store1* connection, uint16_t seqNum, uint8_t* data, uint8_t length) {
         uint8_t freeSpace = SOCKET_BUFFER_SIZE - connection->unreadBytes;
         uint8_t currentWindow;
 
@@ -204,7 +251,7 @@ implementation {
     event void Tinynet.receiveTCP(pack* ipMsg) {
         tcp_hdr* seg = (tcp_hdr*) ipMsg->payload;
         uint8_t* data = ((uint8_t*) ipMsg->payload) + sizeof(tcp_hdr);
-        conn_store* conn = findConnection(seg->destPort, ipMsg->src, seg->srcPort);
+        conn_store1* conn = findConnection(seg->destPort, ipMsg->src, seg->srcPort);
 
         if (conn == NULL && seg->flags == SYN_FLAG) {
             if (findListener(seg->destPort) != NULL) {
@@ -218,7 +265,7 @@ implementation {
                     conn->nxtUnSentByte = 2;
                     conn->nxtExpectedByte = seg->seqNum + 1;
                     conn->advWindowLim = seg->advertisedWindow;
-                    conn->lastConnectionTime = call resend.getNow();
+                    conn->lastConnectionTime = call Timeout.getNow();
                     sendTransportPacket(conn, SYN_FLAG | ACK_FLAG, 1, conn->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
                 }
             }
@@ -257,41 +304,13 @@ implementation {
         }
     }
 
-    //TCP INTERFACE COMMANDS
-    command void TCP.start() {
-        call resend.startPeriodic(200);
-    }
 
-    command error_t TCP.startServer(uint8_t listenPort) {
-        conn_store* conn = allocateConnection();
-        if (conn == NULL) return FAIL;
-        conn->src_port = listenPort;
-        conn->state = LISTEN;
-        return SUCCESS;
-    }
-
-    command error_t TCP.startClient(uint16_t destAddr, uint8_t srcPort, uint8_t destPort, uint16_t transferBytes) {
-        conn_store* conn = allocateConnection();
-        if (conn == NULL) return FAIL;
-        conn->src_port = srcPort;
-        conn->dest_addr = destAddr;
-        conn->dest_port = destPort;
-        conn->state = SYN_SENT;
-        conn->oldestUnAckedByte = 1;
-        conn->nxtUnSentByte = 2;
-        conn->targetBytes = transferBytes;
-        conn->lastConnectionTime = call resend.getNow();
-        sendTransportPacket(conn, SYN_FLAG, 1, 0, SOCKET_BUFFER_SIZE, NULL, 0);
-        return SUCCESS;
-    }
-
-    //PERIODIC TIMER
-    event void resend.fired() {
-        uint32_t timeNow = call resend.getNow();
+    event void Timeout.fired() {
+        uint32_t timeNow = call Timeout.getNow();
         uint8_t i;
 
         for (i = 0; i < MAX_CONNECTIONS; i++) {
-            conn_store* connection = &connections[i];
+            conn_store1* connection = &connections[i];
             if (!connection->isActive || connection->state == CLOSED || connection->state == LISTEN) {
                 continue;
             }
@@ -350,4 +369,56 @@ implementation {
         }
         post serviceConnectionsTask();
     }
+
+
+
+    //TCP INTERFACE COMMANDS
+    command void TCP.start() {
+        call Timeout.startPeriodic(200);
+    }
+
+    command error_t TCP.startServer(uint8_t listenPort) {
+        conn_store1* conn = allocateConnection();
+        if (conn == NULL) return FAIL;
+        conn->src_port = listenPort;
+        conn->state = LISTEN;
+        return SUCCESS;
+    }
+
+    command error_t TCP.startClient(uint16_t destAddr, uint8_t srcPort, uint8_t destPort, uint16_t transferBytes) {
+        conn_store1* conn = allocateConnection();
+        if (conn == NULL) return FAIL;
+        conn->src_port = srcPort;
+        conn->dest_addr = destAddr;
+        conn->dest_port = destPort;
+        conn->state = SYN_SENT;
+        conn->oldestUnAckedByte = 1;
+        conn->nxtUnSentByte = 2;
+        conn->targetBytes = transferBytes;
+        conn->lastConnectionTime = call Timeout.getNow();
+        sendTransportPacket(conn, SYN_FLAG, 1, 0, SOCKET_BUFFER_SIZE, NULL, 0);
+        return SUCCESS;
+    }
+
+  
+
+    void makeSegment(transport* Segment, uint8_t src_port, uint8_t dest_port, uint8_t seq, uint8_t ack, uint8_t flag, uint8_t* payload, uint8_t length){
+        Segment->src_port = src_port;
+        Segment->dest_port = dest_port;
+        Segment->seq = seq;
+        Segment->ack = ack;
+        Segment->flag = flag;
+        memcpy(Segment->payload, payload, length);
+    }
+
+    void makePack(pack *Package, uint16_t src, uint16_t dest, uint16_t TTL, uint16_t origin, uint16_t protocol, uint16_t seq, uint8_t* payload, uint8_t length){
+        Package->src = src;
+        Package->dest = dest;
+        Package->TTL = TTL;
+        Package->seq = seq;
+        Package->origin = origin;
+        Package->protocol = protocol;
+        memcpy(Package->payload, payload, length);
+   }
+
 }

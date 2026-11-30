@@ -10,5 +10,8 @@ interface TCP {
     command error_t startServer(uint8_t listenPort);
 
     command error_t startClient(uint16_t destAddr, uint8_t srcPort, uint8_t destPort, uint16_t transferBytes);
-
+    command error_t stateChange(uint8_t flag, uint8_t port);
+    command error_t sendSetup(uint8_t* payload, uint8_t dest, uint8_t src_port, uint8_t dest_port);
+    command error_t sendData(uint8_t* payload, uint8_t len, uint8_t dest, uint8_t port);
+    command error_t processData(uint8_t* payload, uint8_t port);
 }

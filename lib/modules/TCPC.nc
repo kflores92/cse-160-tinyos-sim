@@ -1,16 +1,16 @@
+#include <Timer.h>
 #include "../../includes/packet.h"
+#include "../../includes/socket.h"
+#include "../../includes/connection.h"
 
 configuration TCPC {
     provides interface TCP;
 }
 
 implementation {
+
     components TCPP;
     TCP = TCPP;
-
-    //including timer component to resend packets after timeout
-    components new TimerMilliC() as resend;
-    TCPP.resend -> resend;
 
     
 
@@ -18,4 +18,12 @@ implementation {
     components TinynetC;
     TCPP.Tinynet -> TinynetC;
 
+    components TinynetC as Tinynet;
+    TCPP.Tinynet -> Tinynet;
+
+    components new HashmapC(conn_store, 255) as Ports;
+    TCPP.Ports -> Ports;
+
+    components new TimerMilliC() as Timeout;
+    TCPP.Timeout -> Timeout;
 }

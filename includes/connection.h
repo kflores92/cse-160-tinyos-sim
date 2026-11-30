@@ -6,7 +6,6 @@
 enum {
     NO_ADDRESS = 0,
     NO_PORT = 0,
-    DEFAULT_LISTEN_PORT = 255,
     MAX_CONNECTIONS = 10,
     DEFAULT_SENDER_WND = 52,
     RETRY_TIMEOUT_MS = 1000,
@@ -31,7 +30,7 @@ typedef nx_struct tcp_hdr{
 }tcp_hdr;
 
 
-typedef struct conn_store {
+typedef struct conn_store1 {
     bool isActive;
 
 //next 4 states needed for 4 element tuple lookup
@@ -74,6 +73,24 @@ typedef struct conn_store {
     uint16_t bytesAcked;
     uint16_t bytesConsumed;
     bool consumerPaused;
+}conn_store1;
+
+enum action{
+    NONE,
+    CLOSE,
+    CONNECT,
+    LISTEN,
+    SYN,
+    FIN
+};
+
+typedef nx_struct conn_store {
+    nx_uint8_t state;
+    nx_uint16_t dest_addr;
+    nx_uint8_t dest_port;
+
+    nx_uint8_t seq;
+    nx_uint8_t lastAck;
 }conn_store;
 
 #endif
