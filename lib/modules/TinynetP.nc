@@ -44,7 +44,8 @@ implementation {
                 
 
                 if (call Sender.send(*outgoingPack, nextHop) == SUCCESS){
-                    dbg(ROUTING_CHANNEL, "Sending to next hop! from %d\n", TOS_NODE_ID);
+                    dbg(ROUTING_CHANNEL, "Sending to nextHop=%u from node=%d (dest=%u)\n",
+                        nextHop, TOS_NODE_ID, dest);
                     return SUCCESS;
                 }
                 else{

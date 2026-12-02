@@ -8,7 +8,7 @@ enum {
     NO_PORT = 0,
     MAX_CONNECTIONS = 10,
     DEFAULT_SENDER_WND = 52,
-    RETRY_TIMEOUT_MS = 1000,
+    RETRY_TIMEOUT_MS = 2000,
     MAX_RETRIES = 8
 };
 
@@ -75,13 +75,16 @@ typedef struct conn_store1 {
     bool consumerPaused;
 }conn_store1;
 
-enum action{
-    NONE,
-    CLOSE,
-    CONNECT,
-    LISTEN,
-    SYN,
-    FIN
+enum action {
+    ACT_SEND,
+    ACT_CLOSE,
+    ACT_CONNECT,
+    ACT_LISTEN,
+    ACT_SYN,
+    ACT_SYNACK,
+    ACT_ACK,
+    ACT_FIN,
+    ACT_FINACK
 };
 
 typedef nx_struct conn_store {

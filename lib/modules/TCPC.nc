@@ -15,8 +15,6 @@ implementation {
     
 
     //wiring TCP module to the TinynetC component for sending and receiving packets
-    components TinynetC;
-    TCPP.Tinynet -> TinynetC;
 
     components TinynetC as Tinynet;
     TCPP.Tinynet -> Tinynet;

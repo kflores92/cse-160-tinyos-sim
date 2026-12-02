@@ -45,7 +45,7 @@ implementation {
         transport sendSegment;
         uint8_t* ptr_payload;
         
-        makeSegment(&sendSegment, src_port, dest_port, mySeq, 0, SYN, payload, SEGMENT_MAX_PAYLOAD_SIZE);
+        makeSegment(&sendSegment, src_port, dest_port, mySeq, 0, ACT_SYN, payload, SEGMENT_MAX_PAYLOAD_SIZE);
         ptr_payload = (uint8_t*) &sendSegment;
 
         makePack(&sendPack, TOS_NODE_ID, dest, MAX_TTL, PROTOCOL_TCP, PROTOCOL_IP, 0, ptr_payload, PACKET_MAX_PAYLOAD_SIZE);
@@ -87,7 +87,7 @@ implementation {
         uint8_t i;
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             if (connections[i].isActive &&
-                connections[i].state != LISTEN &&
+                connections[i].state != LISTENING &&
                 connections[i].src_port == localPort &&
                 connections[i].dest_addr == remoteAddr &&
                 connections[i].dest_port == remotePort) {
@@ -101,7 +101,7 @@ implementation {
         uint8_t i;
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             if (connections[i].isActive &&
-                connections[i].state == LISTEN &&
+                connections[i].state == LISTENING &&
                 connections[i].src_port == localPort) {
                 return &connections[i];
             }
@@ -113,7 +113,7 @@ implementation {
         uint8_t i;
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             if (!connections[i].isActive) {
-                memset(&connections[i], 0, sizeof(conn_store));
+                memset(&connections[i], 0, sizeof(conn_store1));
                 connections[i].isActive = TRUE;
                 connections[i].senderWindowLim = DEFAULT_SENDER_WND;
                 connections[i].advWindowLim = SOCKET_BUFFER_SIZE;
@@ -129,6 +129,10 @@ implementation {
         pack ipPkt;
         uint8_t rawBuf[PACKET_MAX_PAYLOAD_SIZE];
         tcp_hdr* hdr = (tcp_hdr*) rawBuf;
+        error_t res;
+
+        memset(&ipPkt, 0, sizeof(pack));
+        memset(rawBuf, 0, PACKET_MAX_PAYLOAD_SIZE);
 
         hdr->srcPort = connection->src_port;
         hdr->destPort = connection->dest_port;
@@ -142,6 +146,7 @@ implementation {
             memcpy(rawBuf + sizeof(tcp_hdr), data, dataLength);
         }
 
+        ipPkt.origin = TOS_NODE_ID;
         ipPkt.src = TOS_NODE_ID;
         ipPkt.dest = connection->dest_addr;
         ipPkt.TTL = MAX_TTL;
@@ -149,7 +154,14 @@ implementation {
         ipPkt.seq = ++TinynetPacketSeq;
         memcpy(ipPkt.payload, rawBuf, sizeof(tcp_hdr) + dataLength);
 
-        return call Tinynet.send(&ipPkt, connection->dest_addr);
+        res = call Tinynet.send(&ipPkt, connection->dest_addr);
+
+        dbg(TRANSPORT_CHANNEL,
+            "TX node=%u dest=%u ports=%u:%u flag=%u seq=%u ack=%u res=%u\n",
+            TOS_NODE_ID, ipPkt.dest, hdr->srcPort, hdr->destPort,
+            hdr->flags, hdr->seqNum, hdr->AckSeqNum, res);
+
+        return res;
     }
 
     //SLIDING WINDOW SENDER
@@ -188,13 +200,19 @@ implementation {
         copyFromBuffer(connection->sendBuff, startIndx, payload, sendLength);
         currentWindow = SOCKET_BUFFER_SIZE - connection->unreadBytes;
 
-        if (sendTransportPacket(connection, DATA_FLAG, connection->nxtUnSentByte,
-                                connection->nxtExpectedByte, currentWindow, payload, sendLength) == SUCCESS) {
+        if (sendTransportPacket(connection, DATA_FLAG, connection->nxtUnSentByte, connection->nxtExpectedByte, currentWindow, payload, sendLength) == SUCCESS) {
+
+            
+
             if (inFlightBytes == 0) {
                 connection->lastConnectionTime = call Timeout.getNow();
             }
             connection->nxtUnSentByte += sendLength;
             connection->retUnAckedBytes += sendLength;
+
+            dbg(TRANSPORT_CHANNEL, "TX_DATA node=%u seq=%u len=%u inFlight=%u peerWnd=%u\n",
+                TOS_NODE_ID, connection->nxtUnSentByte - sendLength, sendLength,
+                connection->nxtUnSentByte - connection->oldestUnAckedByte, connection->advWindowLim);
         }
     }
 
@@ -253,7 +271,23 @@ implementation {
         uint8_t* data = ((uint8_t*) ipMsg->payload) + sizeof(tcp_hdr);
         conn_store1* conn = findConnection(seg->destPort, ipMsg->src, seg->srcPort);
 
+        dbg(TRANSPORT_CHANNEL, "receiveTCP Packet Arrived\n");
+        dbg(TRANSPORT_CHANNEL, "Flag: %d\n", seg->flags);
+
+        dbg(TRANSPORT_CHANNEL,
+            "RX node=%u ipSrc=%u ports=%u->%u flag=%u seq=%u ack=%u connFound=%u state=%u\n",
+            TOS_NODE_ID, ipMsg->src, seg->srcPort, seg->destPort, seg->flags,
+            seg->seqNum, seg->AckSeqNum, (conn != NULL), (conn != NULL ? conn->state : 255));
+
         if (conn == NULL && seg->flags == SYN_FLAG) {
+
+            dbg(TRANSPORT_CHANNEL,
+                "MISS node=%u slot0: active=%u state=%u localP=%u remAddr=%u remP=%u\n",
+                TOS_NODE_ID, connections[0].isActive, connections[0].state,
+                connections[0].src_port, connections[0].dest_addr, connections[0].dest_port);
+
+
+
             if (findListener(seg->destPort) != NULL) {
                 conn = allocateConnection();
                 if (conn != NULL) {
@@ -271,6 +305,16 @@ implementation {
             }
             return;
         }
+
+        if (conn == NULL && seg->flags == (SYN_FLAG | ACK_FLAG)) {
+            dbg(TRANSPORT_CHANNEL,
+                "MISS node=%u slot0: active=%u state=%u localP=%u remAddr=%u remP=%u\n",
+                TOS_NODE_ID, connections[0].isActive, connections[0].state,
+                connections[0].src_port, connections[0].dest_addr, connections[0].dest_port);
+            return;
+        }
+
+
         if (conn == NULL) return;
 
         switch (conn->state) {
@@ -282,6 +326,10 @@ implementation {
                     conn->state = ESTABLISHED;
                     conn->retransmitCount = 0;
                     sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte, conn->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+
+                    dbg(TRANSPORT_CHANNEL, "node=%u STATE->ESTABLISHED sent final ACK ack=%u\n",
+                        TOS_NODE_ID, conn->nxtExpectedByte);
+
                     post serviceConnectionsTask();
                 }
                 break;
@@ -306,14 +354,27 @@ implementation {
 
 
     event void Timeout.fired() {
+        static bool printedOnce = FALSE;
         uint32_t timeNow = call Timeout.getNow();
         uint8_t i;
 
+        if (TOS_NODE_ID == 4 && !printedOnce) {
+            printedOnce = TRUE;
+            dbg(TRANSPORT_CHANNEL, "TIMEOUT_ALIVE node=4 t=%lu\n", timeNow);
+        }
+
         for (i = 0; i < MAX_CONNECTIONS; i++) {
             conn_store1* connection = &connections[i];
-            if (!connection->isActive || connection->state == CLOSED || connection->state == LISTEN) {
+            if (!connection->isActive || connection->state == CLOSED || connection->state == LISTENING) {
                 continue;
             }
+
+            /*if (TOS_NODE_ID == 4) {
+            dbg(TRANSPORT_CHANNEL,
+                "TICK node=4 slot=%u state=%u una=%u nxt=%u dt=%lu\n",
+                i, connection->state, connection->oldestUnAckedByte,
+                connection->nxtUnSentByte, (timeNow - connection->lastConnectionTime));
+            }*/
 
             //Feed test bytes into sendBuff
             if (connection->state == ESTABLISHED && connection->bytesAccepted < connection->targetBytes) {
@@ -335,6 +396,8 @@ implementation {
                 uint8_t count = (uint8_t) connection->unreadBytes;
                 uint8_t k;
 
+                
+
                 for (k = 0; k < count; k++) {
                     uint8_t val = connection->rcvdBuff[connection->lastRead];
                     uint8_t expected = (uint8_t)((connection->bytesRead + k) % 256);
@@ -351,18 +414,31 @@ implementation {
             }
 
             //Go-Back-N Timeout Check
-            if (connection->state == ESTABLISHED && connection->oldestUnAckedByte < connection->nxtUnSentByte) {
+            if (connection->oldestUnAckedByte < connection->nxtUnSentByte) {
                 if ((timeNow - connection->lastConnectionTime) >= RETRY_TIMEOUT_MS) {
                     if (connection->retransmitCount >= MAX_RETRIES) {
-                        dbg(TRANSPORT_CHANNEL, "Connection failed after max retries\n");
+                        dbg(TRANSPORT_CHANNEL, "node=%u Connection failed after max retries\n", TOS_NODE_ID);
                         connection->isActive = FALSE;
                         connection->state = CLOSED;
                     } else {
                         connection->retransmitCount++;
-                        connection->nxtUnSentByte = connection->oldestUnAckedByte;
-                        connection->retUnAckedBytes = 0;
                         connection->lastConnectionTime = timeNow;
-                        testSendData(connection);
+
+                        if (connection->state == SYN_SENT) {
+                            dbg(TRANSPORT_CHANNEL, "node=%u RETX SYN retry=%u\n",
+                                TOS_NODE_ID, connection->retransmitCount);
+                            sendTransportPacket(connection, SYN_FLAG, connection->oldestUnAckedByte,
+                                                0, SOCKET_BUFFER_SIZE, NULL, 0);
+                        } else if (connection->state == SYN_RCVD) {
+                            dbg(TRANSPORT_CHANNEL, "node=%u RETX SYN-ACK retry=%u\n",
+                                TOS_NODE_ID, connection->retransmitCount);
+                            sendTransportPacket(connection, SYN_FLAG | ACK_FLAG, connection->oldestUnAckedByte,
+                                                connection->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+                        } else if (connection->state == ESTABLISHED) {
+                            connection->nxtUnSentByte = connection->oldestUnAckedByte;
+                            connection->retUnAckedBytes = 0;
+                            testSendData(connection);
+                        }
                     }
                 }
             }
@@ -381,7 +457,8 @@ implementation {
         conn_store1* conn = allocateConnection();
         if (conn == NULL) return FAIL;
         conn->src_port = listenPort;
-        conn->state = LISTEN;
+        conn->state = LISTENING;
+        dbg(TRANSPORT_CHANNEL, "startServer node=%u port=%u\n", TOS_NODE_ID, listenPort);
         return SUCCESS;
     }
 
@@ -397,6 +474,14 @@ implementation {
         conn->targetBytes = transferBytes;
         conn->lastConnectionTime = call Timeout.getNow();
         sendTransportPacket(conn, SYN_FLAG, 1, 0, SOCKET_BUFFER_SIZE, NULL, 0);
+        dbg(TRANSPORT_CHANNEL, "startClient node=%u port=%u\n", TOS_NODE_ID, srcPort);
+
+        dbg(TRANSPORT_CHANNEL,
+            "startClient node=%u slot0: active=%u state=%u localP=%u remAddr=%u remP=%u una=%u nxt=%u\n",
+            TOS_NODE_ID, connections[0].isActive, connections[0].state,
+            connections[0].src_port, connections[0].dest_addr, connections[0].dest_port,
+            connections[0].oldestUnAckedByte, connections[0].nxtUnSentByte);
+
         return SUCCESS;
     }
 
