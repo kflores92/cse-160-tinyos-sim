@@ -5,7 +5,7 @@ def main():
     # Before we do anything, lets simulate the network off.
     s.runTime(1);
     # Load the the layout of the network.
-    s.loadTopo("long_line.topo");
+    s.loadTopo("tuna-melt.topo");
     # Add a noise model to all of the motes.
     s.loadNoise("no_noise.txt");
     # Turn on all of the sensors.

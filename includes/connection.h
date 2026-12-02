@@ -7,9 +7,14 @@ enum {
     NO_ADDRESS = 0,
     NO_PORT = 0,
     MAX_CONNECTIONS = 10,
+    //early aborts could be result of burning max retries from attributes below OR tiny net dropping packets cs next == 0;
     DEFAULT_SENDER_WND = 52,
     RETRY_TIMEOUT_MS = 2000,
-    MAX_RETRIES = 8
+    MAX_RETRIES = 8,
+
+
+    TIME_WAIT_MS = 4000,
+    ZERO_WND_PROBE_MS = 1000,
 };
 
 enum tcp_flags{
@@ -73,6 +78,11 @@ typedef struct conn_store1 {
     uint16_t bytesAcked;
     uint16_t bytesConsumed;
     bool consumerPaused;
+
+    uint32_t timeWaitStart;
+    uint32_t lastProbeTime;
+
+
 }conn_store1;
 
 enum action {

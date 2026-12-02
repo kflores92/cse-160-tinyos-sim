@@ -251,7 +251,9 @@ implementation {
         uint8_t freeSpace = SOCKET_BUFFER_SIZE - connection->unreadBytes;
         uint8_t currentWindow;
 
-        if (seqNum == connection->nxtExpectedByte && length <= freeSpace) {
+        if(length == 0){
+            dbg(TRANSPORT_CHANNEL, "node=%u RX_WND_PROBE advWnd=%u\n", TOS_NODE_ID, freeSpace);
+        }else if(seqNum == connection->nxtExpectedByte && length <= freeSpace) {
             writeToBuffer(connection->rcvdBuff, connection->lastRcvdByte, data, length);
             connection->lastRcvdByte = (connection->lastRcvdByte + length) % SOCKET_BUFFER_SIZE;
             connection->unreadBytes += length;
@@ -335,20 +337,109 @@ implementation {
                 break;
 
             case SYN_RCVD:
-                if (seg->flags == ACK_FLAG && seg->AckSeqNum == conn->nxtUnSentByte) {
-                    conn->oldestUnAckedByte = seg->AckSeqNum;
-                    conn->state = ESTABLISHED;
-                    conn->retransmitCount = 0;
-                }
-                break;
+              if (seg->flags == ACK_FLAG && seg->AckSeqNum == conn->nxtUnSentByte) {
+                  conn->oldestUnAckedByte = seg->AckSeqNum;
+                  conn->state = ESTABLISHED;
+                  conn->retransmitCount = 0;
+              } else if (seg->flags == SYN_FLAG) {
+                  sendTransportPacket(conn, SYN_FLAG | ACK_FLAG, conn->oldestUnAckedByte,
+                                      conn->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+              }
+              break;
 
             case ESTABLISHED:
                 if (seg->flags == DATA_FLAG) {
                     handleData(conn, seg->seqNum, data, seg->length);
                 } else if (seg->flags == ACK_FLAG) {
                     handleAckSegment(seg, conn, seg->advertisedWindow);
+                }else if (seg->flags == FIN_FLAG) {
+                    if (seg->seqNum == conn->nxtExpectedByte) {
+                        conn->nxtExpectedByte++;
+                        conn->state = CLOSE_WAIT;
+                        dbg(TRANSPORT_CHANNEL, "node=%u RX_FIN -> CLOSE_WAIT ack=%u\n",
+                            TOS_NODE_ID, conn->nxtExpectedByte);
+                    }
+                    sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                        conn->nxtExpectedByte,
+                                        SOCKET_BUFFER_SIZE - conn->unreadBytes, NULL, 0);
+                }else if (seg->flags == (SYN_FLAG | ACK_FLAG)) {
+                  sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                      conn->nxtExpectedByte,
+                                      SOCKET_BUFFER_SIZE - conn->unreadBytes, NULL, 0);
+              }
+                break;
+
+
+            case FIN_WAIT_A:
+                if ((seg->flags & ACK_FLAG) && seg->AckSeqNum == conn->nxtUnSentByte) {
+                    conn->oldestUnAckedByte = seg->AckSeqNum;
+                    conn->retransmitCount = 0;
+                    conn->state = FIN_WAIT_B;
+                    dbg(TRANSPORT_CHANNEL, "node=%u FIN_ACKED -> FIN_WAIT_B\n", TOS_NODE_ID);
+                }
+                if ((seg->flags & FIN_FLAG) && seg->seqNum == conn->nxtExpectedByte) {
+                    conn->nxtExpectedByte++;
+                    sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                        conn->nxtExpectedByte,
+                                        SOCKET_BUFFER_SIZE - conn->unreadBytes, NULL, 0);
+                    if (conn->state == FIN_WAIT_B) {
+                        conn->state = TIME_WAIT;
+                        conn->timeWaitStart = call Timeout.getNow();
+                        dbg(TRANSPORT_CHANNEL, "node=%u RX_FIN -> TIME_WAIT\n", TOS_NODE_ID);
+                    } else {
+                        conn->state = CLOSING;
+                    }
                 }
                 break;
+
+            case FIN_WAIT_B:
+                if (seg->flags & FIN_FLAG) {
+                    if (seg->seqNum == conn->nxtExpectedByte) {
+                        conn->nxtExpectedByte++;
+                    }
+                    sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                        conn->nxtExpectedByte,
+                                        SOCKET_BUFFER_SIZE - conn->unreadBytes, NULL, 0);
+                    conn->state = TIME_WAIT;
+                    conn->timeWaitStart = call Timeout.getNow();
+                    dbg(TRANSPORT_CHANNEL, "node=%u RX_FIN -> TIME_WAIT ack=%u\n",
+                        TOS_NODE_ID, conn->nxtExpectedByte);
+                }
+                break;
+
+            case CLOSE_WAIT:
+                // Re-ACK duplicate FIN if our first ACK dropped
+                if (seg->flags & FIN_FLAG) {
+                    sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                        conn->nxtExpectedByte,
+                                        SOCKET_BUFFER_SIZE - conn->unreadBytes, NULL, 0);
+                }
+                break;
+
+            case LAST_ACK:
+                if ((seg->flags & ACK_FLAG) && seg->AckSeqNum == conn->nxtUnSentByte) {
+                    conn->oldestUnAckedByte = seg->AckSeqNum;
+                    conn->isActive = FALSE;
+                    conn->state = CLOSED;
+                    dbg(TRANSPORT_CHANNEL, "node=%u LAST_ACK complete -> CLOSED (consumed=%u)\n",
+                        TOS_NODE_ID, conn->bytesRead);
+                } else if (seg->flags & FIN_FLAG) {
+                    // Peer missed our ACK; re-ACK its FIN
+                    sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                        conn->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+                }
+                break;
+
+            case TIME_WAIT:
+                if (seg->flags & FIN_FLAG) {
+                    conn->timeWaitStart = call Timeout.getNow();
+                    sendTransportPacket(conn, ACK_FLAG, conn->nxtUnSentByte,
+                                        conn->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+                    dbg(TRANSPORT_CHANNEL, "node=%u TIME_WAIT re-ACK duplicate FIN\n", TOS_NODE_ID);
+                }
+                break;
+
+            
         }
     }
 
@@ -391,12 +482,11 @@ implementation {
                 connection->bytesAccepted += toAdd;
             }
 
-            //Drain receive buffer
+            // Drain receive buffer
             if (connection->unreadBytes > 0 && !connection->consumerPaused) {
+                uint8_t prevWindow = SOCKET_BUFFER_SIZE - connection->unreadBytes;
                 uint8_t count = (uint8_t) connection->unreadBytes;
                 uint8_t k;
-
-                
 
                 for (k = 0; k < count; k++) {
                     uint8_t val = connection->rcvdBuff[connection->lastRead];
@@ -411,7 +501,69 @@ implementation {
                 connection->unreadBytes = 0;
                 dbg(TRANSPORT_CHANNEL, "t=%lu node=%u CONSUMED total=%u\n",
                     timeNow, TOS_NODE_ID, connection->bytesRead);
+
+                // Reopening window update when buffer frees up from zero/low window
+                if (prevWindow < (PACKET_MAX_PAYLOAD_SIZE - sizeof(tcp_hdr))) {
+                    dbg(TRANSPORT_CHANNEL, "node=%u TX_WND_UPDATE advWnd=%u\n",
+                        TOS_NODE_ID, SOCKET_BUFFER_SIZE);
+                    sendTransportPacket(connection, ACK_FLAG, connection->nxtUnSentByte,
+                                        connection->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+                }
+            } // <-- END of receive-drain block
+
+                // Zero-window probe (runs on sender when unreadBytes == 0)
+            if (connection->state == ESTABLISHED &&
+                connection->advWindowLim == 0 &&
+                connection->queuedAppBytes > 0 &&
+                connection->oldestUnAckedByte == connection->nxtUnSentByte) {
+                if ((timeNow - connection->lastProbeTime) >= ZERO_WND_PROBE_MS) {
+                    connection->lastProbeTime = timeNow;
+                    dbg(TRANSPORT_CHANNEL, "node=%u TX_WND_PROBE seq=%u\n",
+                        TOS_NODE_ID, connection->nxtUnSentByte);
+                    sendTransportPacket(connection, DATA_FLAG, connection->nxtUnSentByte,
+                                        connection->nxtExpectedByte,
+                                        SOCKET_BUFFER_SIZE - connection->unreadBytes, NULL, 0);
+                }
             }
+
+            // Initiate client FIN once all targetBytes are sent & ACKed
+            if (connection->state == ESTABLISHED &&
+                connection->closeRequested &&
+                connection->bytesAccepted >= connection->targetBytes &&
+                connection->queuedAppBytes == 0 &&
+                connection->oldestUnAckedByte == connection->nxtUnSentByte) {
+                connection->state = FIN_WAIT_A;
+                connection->retransmitCount = 0;
+                connection->lastConnectionTime = timeNow;
+                sendTransportPacket(connection, FIN_FLAG, connection->nxtUnSentByte,
+                                    connection->nxtExpectedByte,
+                                    SOCKET_BUFFER_SIZE - connection->unreadBytes, NULL, 0);
+                connection->nxtUnSentByte++;
+                dbg(TRANSPORT_CHANNEL, "node=%u TX_FIN -> FIN_WAIT_A\n", TOS_NODE_ID);
+            }
+
+            // Server sends FIN from CLOSE_WAIT only after unreadBytes == 0
+            if (connection->state == CLOSE_WAIT && connection->unreadBytes == 0) {
+                connection->state = LAST_ACK;
+                connection->retransmitCount = 0;
+                connection->lastConnectionTime = timeNow;
+                sendTransportPacket(connection, FIN_FLAG, connection->nxtUnSentByte,
+                                    connection->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
+                connection->nxtUnSentByte++;
+                dbg(TRANSPORT_CHANNEL, "node=%u TX_FIN -> LAST_ACK\n", TOS_NODE_ID);
+            }
+
+            //Expire TIME_WAIT only after unreadBytes == 0
+            if (connection->state == TIME_WAIT &&
+                connection->unreadBytes == 0 &&
+                (timeNow - connection->timeWaitStart) >= TIME_WAIT_MS) {
+                dbg(TRANSPORT_CHANNEL, "node=%u TIME_WAIT expired -> CLOSED\n", TOS_NODE_ID);
+                connection->isActive = FALSE;
+                connection->state = CLOSED;
+                continue;
+            }
+
+        
 
             //Go-Back-N Timeout Check
             if (connection->oldestUnAckedByte < connection->nxtUnSentByte) {
@@ -438,13 +590,23 @@ implementation {
                             connection->nxtUnSentByte = connection->oldestUnAckedByte;
                             connection->retUnAckedBytes = 0;
                             testSendData(connection);
+                        }else if (connection->state == FIN_WAIT_A || connection->state == LAST_ACK) {
+                            dbg(TRANSPORT_CHANNEL, "node=%u RETX FIN retry=%u\n",
+                                TOS_NODE_ID, connection->retransmitCount);
+                            sendTransportPacket(connection, FIN_FLAG, connection->oldestUnAckedByte,
+                                                connection->nxtExpectedByte,
+                                                SOCKET_BUFFER_SIZE - connection->unreadBytes, NULL, 0);
                         }
                     }
                 }
             }
+
         }
+        
         post serviceConnectionsTask();
     }
+
+    
 
 
 
@@ -485,6 +647,32 @@ implementation {
         return SUCCESS;
     }
 
+
+    command error_t TCP.closeClient(uint16_t destAddr, uint8_t srcPort, uint8_t destPort) {
+        conn_store1* conn = findConnection(srcPort, destAddr, destPort);
+        if (conn == NULL) return FAIL;
+        conn->closeRequested = TRUE;
+        dbg(TRANSPORT_CHANNEL, "node=%u CLOSE_REQUESTED ports=%u->%u\n",
+            TOS_NODE_ID, srcPort, destPort);
+        return SUCCESS;
+    }
+
+    command error_t TCP.setConsumerPaused(uint8_t localPort, bool paused) {
+        uint8_t i;
+        bool updated = FALSE;
+        for (i = 0; i < MAX_CONNECTIONS; i++) {
+            if (connections[i].isActive &&
+                connections[i].state != LISTENING &&
+                connections[i].src_port == localPort) {
+                connections[i].consumerPaused = paused;
+                updated = TRUE;
+                dbg(TRANSPORT_CHANNEL, "node=%u CONSUMER_PAUSED=%u port=%u\n",
+                    TOS_NODE_ID, paused, localPort);
+            }
+        }
+        return updated ? SUCCESS : FAIL;
+    }
+
   
 
     void makeSegment(transport* Segment, uint8_t src_port, uint8_t dest_port, uint8_t seq, uint8_t ack, uint8_t flag, uint8_t* payload, uint8_t length){
@@ -507,3 +695,5 @@ implementation {
    }
 
 }
+
+
