@@ -85,7 +85,7 @@ implementation {
             call validTable.insert(neighborNode, routeValidity);
         }
 
-        call routingTimer.startPeriodic(1500 + (uint16_t) (call Random.rand16()%500));
+        call routingTimer.startPeriodic(3000 + (uint16_t) (call Random.rand16()%1000));
 
     }
 
@@ -244,20 +244,28 @@ implementation {
             uint8_t j;
             
             for(i = 0; i < numPackets; i++){
+
+                uint16_t newCost;
+
+                if(routeInfo[i].dest == TOS_NODE_ID) {
+                    continue;
+                }
+
+                 newCost = (routeInfo[i].cost >= INF) ? INF : routeInfo[i].cost + 1;
                 
                 if(call routingTable.contains(routeInfo[i].dest)) {
                     storedInfo = call routingTable.get(routeInfo[i].dest);
 
-                    if(routeInfo[i].cost + 1 < storedInfo.cost){
-                        makeTuple(&storedInfo, routeInfo[i].dest, recieveAd->src, routeInfo[i].cost + 1);
+                    if(storedInfo.next_hop == recieveAd->src) {
+                        makeTuple(&storedInfo, routeInfo[i].dest, (newCost >= INF) ? INVALID_NH : recieveAd->src, (uint8_t)newCost);
                         call routingTable.insert(routeInfo[i].dest, storedInfo);
 
                         makeValid(&routeValidity, AD_AGE);
                         call validTable.insert(routeInfo[i].dest, routeValidity);
                     }
                 }else {
-                    if(routeInfo[i].cost + 1 < INF){
-                        makeTuple(&storedInfo, routeInfo[i].dest, recieveAd->src, routeInfo[i].cost + 1);
+                    if(newCost < INF) {
+                        makeTuple(&storedInfo, routeInfo[i].dest, recieveAd->src, (uint8_t)newCost);
                         call routingTable.insert(routeInfo[i].dest, storedInfo);
 
                         makeValid(&routeValidity, AD_AGE);
@@ -279,6 +287,10 @@ implementation {
 
         if(call routingTable.contains(dest)){
             routingInfo = call routingTable.get(dest);
+
+            if(routingInfo.cost >= INF) {
+                return INF;
+            }
             return routingInfo.next_hop;
         }else {
             return routingInfo.next_hop;

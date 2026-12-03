@@ -41,7 +41,7 @@ implementation {
             neighborInfo = call Cache.get(table[i]);
             neighborInfo.age -= 1;
 
-            if(neighborInfo.age > 0 && neighborInfo.age <= 5){
+            if(neighborInfo.age > 0 && neighborInfo.age <= 8){
                 call Cache.insert(table[i], neighborInfo);
             }else{
                 call Cache.remove(table[i]);
@@ -88,7 +88,7 @@ implementation {
             if(myMsg->protocol == PROTOCOL_NPKT_R){
                 stats neighborInfo;
                 neighborInfo.cost = 1;
-                neighborInfo.age = 3;
+                neighborInfo.age = 6;
 
                 if(!(call Cache.contains(myMsg->origin))){
                     call Cache.insert(myMsg->origin, neighborInfo);

@@ -509,7 +509,7 @@ implementation {
                     sendTransportPacket(connection, ACK_FLAG, connection->nxtUnSentByte,
                                         connection->nxtExpectedByte, SOCKET_BUFFER_SIZE, NULL, 0);
                 }
-            } // <-- END of receive-drain block
+            } 
 
                 // Zero-window probe (runs on sender when unreadBytes == 0)
             if (connection->state == ESTABLISHED &&
