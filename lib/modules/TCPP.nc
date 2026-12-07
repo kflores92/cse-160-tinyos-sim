@@ -644,6 +644,8 @@ implementation {
             connections[0].src_port, connections[0].dest_addr, connections[0].dest_port,
             connections[0].oldestUnAckedByte, connections[0].nxtUnSentByte);
 
+        conn->closeRequested = TRUE;
+
         return SUCCESS;
     }
 

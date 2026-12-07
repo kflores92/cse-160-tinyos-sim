@@ -7,7 +7,7 @@ def main():
     # Load the the layout of the network.
     s.loadTopo("tuna-melt.topo");
     # Add a noise model to all of the motes.
-    s.loadNoise("meyer-heavy.txt");
+    s.loadNoise("no_noise.txt");
     # Turn on all of the sensors.
     s.bootAll();
     # Add the main channels. These channels are declared in includes/channels.h
@@ -22,7 +22,7 @@ def main():
     s.runTime(60);
     s.testClient(4);
     s.runTime(1);
-    s.runTime(1000);
+    s.runTime(1500);
 
 if __name__ == '__main__':
     main()

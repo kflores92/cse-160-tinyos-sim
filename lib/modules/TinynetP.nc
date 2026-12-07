@@ -26,7 +26,7 @@ implementation {
     } drop_rule;
 
     // Disabled by default for baseline runs
-    drop_rule dropCfg = { FALSE, 0, 0, 0, 0, 0, 0, 0, 0 };
+    drop_rule dropCfg = { FALSE, 2, 1, 4, ACK_FLAG, 0, 0, 3, 0 };
 
     bool shouldDropForTest(pack* myMsg) {
         tcp_hdr* seg;
